@@ -13,7 +13,7 @@ jobs:
       - name: Unzip app project
         run: |
           mkdir -p app
-          unzip -o claude-studio-apk.zip -d app
+          unzip -o claude-studio-apk-v3.zip -d app
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -26,11 +26,86 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Build Android APK
+      - name: Build Android APK with Startup Permissions
         working-directory: app
         run: |
           npm install
           npx cap add android
+          python3 - << 'PY'
+          import os, glob
+
+          # 1. Add Android permissions in AndroidManifest.xml
+          mp = 'android/app/src/main/AndroidManifest.xml'
+          xml = open(mp, encoding='utf-8').read()
+          perms = '''    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+              <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+              <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+          '''
+          if 'RECORD_AUDIO' not in xml:
+              xml = xml.replace('<uses-permission android:name="android.permission.INTERNET" />',
+                                '<uses-permission android:name="android.permission.INTERNET" />\n' + perms)
+              open(mp, 'w', encoding='utf-8').write(xml)
+
+          # 2. Request runtime permissions automatically on app open in MainActivity.java
+          matches = glob.glob('android/app/src/main/java/**/MainActivity.java', recursive=True)
+          if matches:
+              jp = matches[0]
+              pkg = open(jp, encoding='utf-8').read().splitlines()[0]
+              java_code = f"""{pkg}
+
+          import android.Manifest;
+          import android.content.pm.PackageManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+          import com.getcapacitor.BridgeActivity;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class MainActivity extends BridgeActivity {{
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {{
+                  super.onCreate(savedInstanceState);
+                  requestAllStartupPermissions();
+              }}
+
+              private void requestAllStartupPermissions() {{
+                  List<String> needed = new ArrayList<>();
+                  String[] base = {{
+                      Manifest.permission.RECORD_AUDIO,
+                      Manifest.permission.ACCESS_FINE_LOCATION
+                  }};
+                  for (String p : base) {{
+                      if (ContextCompat.checkSelfPermission(this, p) != PackageManager.PERMISSION_GRANTED) {{
+                          needed.add(p);
+                      }}
+                  }}
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {{
+                      String[] media = {{
+                          Manifest.permission.READ_MEDIA_IMAGES,
+                          Manifest.permission.READ_MEDIA_VIDEO
+                      }};
+                      for (String p : media) {{
+                          if (ContextCompat.checkSelfPermission(this, p) != PackageManager.PERMISSION_GRANTED) {{
+                              needed.add(p);
+                          }}
+                      }}
+                  }} else if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {{
+                      needed.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+                  }}
+                  if (!needed.isEmpty()) {{
+                      ActivityCompat.requestPermissions(this, needed.toArray(new String[0]), 101);
+                  }}
+              }}
+          }}
+          """
+              open(jp, 'w', encoding='utf-8').write(java_code)
+          PY
           npx cap sync android
           cd android
           chmod +x gradlew
